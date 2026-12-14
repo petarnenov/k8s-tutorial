@@ -1,3 +1,5 @@
+import base64
+import json
 import os
 from pathlib import Path
 import re
@@ -39,9 +41,18 @@ def deploy():
         if actual != revision:
             raise SystemExit(f"The image revision does not match {tag}")
 
-        with (STATE / "token").open() as token:
-            run("docker", "login", "localhost:5001", "-u", "publisher", "--password-stdin", stdin=token)
-        run("docker", "push", image)
+        docker_config = workspace / "docker"
+        docker_config.mkdir(mode=0o700)
+        token = (STATE / "token").read_text().strip()
+        auth = base64.b64encode(f"publisher:{token}".encode()).decode()
+        config = {"auths": {"localhost:5001": {"auth": auth}}}
+        (docker_config / "config.json").write_text(json.dumps(config))
+        docker_env = {
+            **os.environ,
+            "DOCKER_CONFIG": str(docker_config),
+            "DOCKER_HOST": f"unix://{Path.home() / '.docker/run/docker.sock'}",
+        }
+        run("docker", "push", image, env=docker_env)
         run(*CONTEXT, "apply", "-f", str(workspace / "deployment.yaml"))
         run(*CONTEXT, "rollout", "status", "deployment/hello-server", "--timeout=180s")
         temporary_marker = marker.with_suffix(".tmp")
