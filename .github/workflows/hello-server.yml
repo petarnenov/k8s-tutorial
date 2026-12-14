@@ -1,0 +1,110 @@
+name: Hello server
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate PR title
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: printf '%s\n' "$PR_TITLE" | python3 .github/scripts/version.py check-title
+      - name: Test HTTP response
+        run: docker build --target test .
+
+  release:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: [self-hosted, macOS, ARM64, kind-lab]
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    concurrency:
+      group: hello-server-kind-lab
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    env:
+      REGISTRY: localhost:5001
+      KUBE_CONTEXT: kind-lab
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Resolve release version
+        id: version
+        run: |
+          git fetch origin main --tags
+          if [[ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]]; then
+            echo "main has advanced. The latest run will release those commits."
+            exit 0
+          fi
+          version="$(python3 .github/scripts/version.py)"
+          echo "number=$version" >> "$GITHUB_OUTPUT"
+      - name: Build and publish image
+        if: steps.version.outputs.number != ''
+        env:
+          VERSION: ${{ steps.version.outputs.number }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          docker_config="$(mktemp -d)"
+          trap 'rm -rf -- "$docker_config"' EXIT
+          if [[ -d "$HOME/.docker/cli-plugins" ]]; then
+            ln -s "$HOME/.docker/cli-plugins" "$docker_config/cli-plugins"
+          fi
+          export DOCKER_CONFIG="$docker_config"
+          export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock"
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          from pathlib import Path
+
+          token = os.environ["REGISTRY_TOKEN"]
+          if not token:
+              raise SystemExit("Set the REGISTRY_TOKEN GitHub Actions secret")
+          auth = base64.b64encode(f"publisher:{token}".encode()).decode()
+          config = {"auths": {os.environ["REGISTRY"]: {"auth": auth}}}
+          (Path(os.environ["DOCKER_CONFIG"]) / "config.json").write_text(json.dumps(config))
+          PY
+          unset REGISTRY_TOKEN
+          image="$REGISTRY/hello-server:$VERSION"
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null &&
+            docker pull "$image"; then
+            exit 0
+          fi
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
+          docker push "$image"
+      - name: Record release tag
+        if: steps.version.outputs.number != ''
+        env:
+          VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          if ! git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            git tag "v$VERSION"
+            git push origin "refs/tags/v$VERSION"
+          fi
+      - name: Roll out to kind
+        if: steps.version.outputs.number != ''
+        env:
+          VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          kubectl set image --local -f hello-server-deployment.yaml \
+            "hello-server=$REGISTRY/hello-server:$VERSION" -o yaml |
+            kubectl --context "$KUBE_CONTEXT" -n default apply -f -
+          kubectl --context "$KUBE_CONTEXT" -n default rollout status deployment/hello-server --timeout=180s
