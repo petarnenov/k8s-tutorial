@@ -42,9 +42,7 @@ def deploy():
         with (STATE / "token").open() as token:
             run("docker", "login", "localhost:5001", "-u", "publisher", "--password-stdin", stdin=token)
         run("docker", "push", image)
-        manifest = output("kubectl", "set", "image", "--local", "-f",
-                          str(workspace / "deployment.yaml"), f"hello-server={image}", "-o", "yaml")
-        run(*CONTEXT, "apply", "-f", "-", input=manifest)
+        run(*CONTEXT, "apply", "-f", str(workspace / "deployment.yaml"))
         run(*CONTEXT, "rollout", "status", "deployment/hello-server", "--timeout=180s")
         temporary_marker = marker.with_suffix(".tmp")
         temporary_marker.write_text(tag + "\n")
