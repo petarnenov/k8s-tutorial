@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hello-server
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hello-server
+      app.kubernetes.io/instance: hello-server-deployment
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hello-server
+        app.kubernetes.io/instance: hello-server-deployment
+    spec:
+      imagePullSecrets:
+        - name: kind-registry-auth
+      containers:
+        - name: hello-server
+          image: localhost:5001/hello-server:1.01
+          imagePullPolicy: IfNotPresent
+          resources:
+            limits:
+              memory: 64M
+              cpu: 100m
+          ports:
+            - containerPort: 8080
