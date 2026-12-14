@@ -29,7 +29,7 @@ jobs:
   release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: test
-    runs-on: [self-hosted, macOS, ARM64, kind-lab]
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     permissions:
       contents: write
@@ -39,9 +39,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      REGISTRY: localhost:5001
-      KUBE_CONTEXT: kind-lab
     steps:
       - uses: actions/checkout@v6
         with:
@@ -65,50 +62,18 @@ jobs:
             git tag "v$VERSION"
             git push origin "refs/tags/v$VERSION"
           fi
-      - name: Build and publish image
+      - name: Publish ARM64 image to GitHub Releases
         if: steps.version.outputs.number != ''
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.number }}
-          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
         run: |
-          docker_config="$(mktemp -d)"
-          trap 'rm -rf -- "$docker_config"' EXIT
-          if [[ -d "$HOME/.docker/cli-plugins" ]]; then
-            ln -s "$HOME/.docker/cli-plugins" "$docker_config/cli-plugins"
-          fi
-          export DOCKER_CONFIG="$docker_config"
-          export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock"
-          python3 - <<'PY'
-          import base64
-          import json
-          import os
-          from pathlib import Path
-
-          token = os.environ["REGISTRY_TOKEN"]
-          if not token:
-              raise SystemExit("Set the REGISTRY_TOKEN GitHub Actions secret")
-          auth = base64.b64encode(f"publisher:{token}".encode()).decode()
-          config = {"auths": {os.environ["REGISTRY"]: {"auth": auth}}}
-          (Path(os.environ["DOCKER_CONFIG"]) / "config.json").write_text(json.dumps(config))
-          PY
-          unset REGISTRY_TOKEN
-          image="$REGISTRY/hello-server:$VERSION"
-          if docker pull "$image"; then
-            revision="$(docker image inspect "$image" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
-            if [[ "$revision" != "$GITHUB_SHA" ]]; then
-              echo "Image $image already exists for a different commit." >&2
-              exit 1
-            fi
+          tag="v$VERSION"
+          if gh release view "$tag" > /dev/null 2>&1; then
             exit 0
           fi
+          image="localhost:5001/hello-server:$VERSION"
           docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
-          docker push "$image"
-      - name: Roll out to kind
-        if: steps.version.outputs.number != ''
-        env:
-          VERSION: ${{ steps.version.outputs.number }}
-        run: |
-          kubectl set image --local -f hello-server-deployment.yaml \
-            "hello-server=$REGISTRY/hello-server:$VERSION" -o yaml |
-            kubectl --context "$KUBE_CONTEXT" -n default apply -f -
-          kubectl --context "$KUBE_CONTEXT" -n default rollout status deployment/hello-server --timeout=180s
+          docker save "$image" | gzip > hello-server.tar.gz
+          kubectl set image --local -f hello-server-deployment.yaml "hello-server=$image" -o yaml > deployment.yaml
+          gh release create "$tag" --verify-tag --generate-notes hello-server.tar.gz deployment.yaml

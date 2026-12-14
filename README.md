@@ -14,12 +14,15 @@ strongest change since the previous tag wins when one release covers
 multiple commits. Versioning starts from `1.0.1`, corresponding to the
 image previously published as `1.01`.
 
-After a push to `main`, the tests run again. The release job creates a
-`vMAJOR.MINOR.PATCH` Git tag, publishes the corresponding image to
-`localhost:5001/hello-server`, and waits for the rollout in `kind-lab`.
-The registry, Docker Desktop, and the `kind-lab` macOS runner must be
-running on the same host. GitHub Actions uses `REGISTRY_TOKEN` to publish.
-Kubernetes uses the `kind-registry-auth` Secret in the `default` namespace
-to pull the image.
+After a push to `main`, GitHub-hosted runners run the tests again, create a
+`vMAJOR.MINOR.PATCH` Git tag, and attach the ARM64 Docker image and
+Deployment manifest to an official GitHub release.
+
+On the machine running Docker Desktop and `kind-lab`, a launch agent calls
+`python3 scripts/deploy-kind-release.py` once a minute. It downloads the
+latest release, publishes the image to the local authenticated registry, and
+waits for the Kubernetes rollout. The registry token stays on that machine
+in `~/.config/k8s-tutorial/registry/token`. Kubernetes pulls the image with
+the `kind-registry-auth` Secret in `default`.
 
 Run the same tests locally with `docker build --target test .`.
