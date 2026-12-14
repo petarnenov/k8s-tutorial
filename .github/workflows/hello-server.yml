@@ -56,6 +56,15 @@ jobs:
           fi
           version="$(python3 .github/scripts/version.py)"
           echo "number=$version" >> "$GITHUB_OUTPUT"
+      - name: Record release tag
+        if: steps.version.outputs.number != ''
+        env:
+          VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          if ! git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            git tag "v$VERSION"
+            git push origin "refs/tags/v$VERSION"
+          fi
       - name: Build and publish image
         if: steps.version.outputs.number != ''
         env:
@@ -84,21 +93,16 @@ jobs:
           PY
           unset REGISTRY_TOKEN
           image="$REGISTRY/hello-server:$VERSION"
-          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null &&
-            docker pull "$image"; then
+          if docker pull "$image"; then
+            revision="$(docker image inspect "$image" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
+            if [[ "$revision" != "$GITHUB_SHA" ]]; then
+              echo "Image $image already exists for a different commit." >&2
+              exit 1
+            fi
             exit 0
           fi
           docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
           docker push "$image"
-      - name: Record release tag
-        if: steps.version.outputs.number != ''
-        env:
-          VERSION: ${{ steps.version.outputs.number }}
-        run: |
-          if ! git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
-            git tag "v$VERSION"
-            git push origin "refs/tags/v$VERSION"
-          fi
       - name: Roll out to kind
         if: steps.version.outputs.number != ''
         env:
