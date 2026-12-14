@@ -7,6 +7,7 @@ fn respond(mut stream: TcpStream, hostname: &str) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(&stream);
     let mut line = String::new();
+    let mut request_id = None;
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
@@ -14,6 +15,17 @@ fn respond(mut stream: TcpStream, hostname: &str) -> io::Result<()> {
         }
         if line == "\r\n" || line == "\n" {
             break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("x-request-id")
+                && (1..=64).contains(&value.len())
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            {
+                request_id = Some(value.to_owned());
+            }
         }
     }
 
@@ -34,7 +46,11 @@ fn respond(mut stream: TcpStream, hostname: &str) -> io::Result<()> {
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
-    )
+    )?;
+    if let Some(request_id) = request_id {
+        println!("request_id={request_id}");
+    }
+    Ok(())
 }
 
 fn main() -> io::Result<()> {

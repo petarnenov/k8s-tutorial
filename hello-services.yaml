@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: hello-server
+spec:
+  selector:
+    app.kubernetes.io/instance: hello-server-deployment
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hello-gateway
+spec:
+  selector:
+    app.kubernetes.io/name: hello-gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

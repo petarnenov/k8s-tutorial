@@ -1,0 +1,4 @@
+*
+!Dockerfile
+!target/
+!target/hello-gateway.jar
