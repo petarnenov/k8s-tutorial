@@ -21,7 +21,8 @@ def output(*args):
 
 
 def deploy():
-    tag = output("gh", "release", "view", "-R", REPO, "--json", "tagName", "--jq", ".tagName")
+    release = json.loads(output("gh", "release", "view", "-R", REPO, "--json", "tagName,assets"))
+    tag = release["tagName"]
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise SystemExit(f"Unexpected release tag: {tag}")
 
@@ -30,16 +31,26 @@ def deploy():
         return
 
     revision = output("gh", "api", f"repos/{REPO}/git/ref/tags/{tag}", "--jq", ".object.sha")
-    image = f"localhost:5001/hello-server:{tag[1:]}"
+    assets = {asset["name"] for asset in release["assets"]}
+    archive = "hello-server.tar.gz"
+    deployments = {"hello-server": "deployment.yaml"}
+    manifests = ["deployment.yaml"]
+    if "hello-images.tar.gz" in assets:
+        archive = "hello-images.tar.gz"
+        deployments["hello-gateway"] = "gateway-deployment.yaml"
+        manifests.extend(["gateway-deployment.yaml", "hello-services.yaml"])
+    images = [f"localhost:5001/{name}:{tag[1:]}" for name in deployments]
+
     with TemporaryDirectory() as directory:
         workspace = Path(directory)
-        run("gh", "release", "download", tag, "-R", REPO, "-D", directory,
-            "-p", "hello-server.tar.gz", "-p", "deployment.yaml")
-        run("docker", "load", "-i", str(workspace / "hello-server.tar.gz"))
-        actual = output("docker", "image", "inspect", image, "--format",
-                        '{{ index .Config.Labels "org.opencontainers.image.revision" }}')
-        if actual != revision:
-            raise SystemExit(f"The image revision does not match {tag}")
+        patterns = [part for asset in (archive, *manifests) for part in ("-p", asset)]
+        run("gh", "release", "download", tag, "-R", REPO, "-D", directory, *patterns)
+        run("docker", "load", "-i", str(workspace / archive))
+        for image in images:
+            actual = output("docker", "image", "inspect", image, "--format",
+                            '{{ index .Config.Labels "org.opencontainers.image.revision" }}')
+            if actual != revision:
+                raise SystemExit(f"{image} does not match {tag}")
 
         docker_config = workspace / "docker"
         docker_config.mkdir(mode=0o700)
@@ -52,9 +63,13 @@ def deploy():
             "DOCKER_CONFIG": str(docker_config),
             "DOCKER_HOST": f"unix://{Path.home() / '.docker/run/docker.sock'}",
         }
-        run("docker", "push", image, env=docker_env)
-        run(*CONTEXT, "apply", "-f", str(workspace / "deployment.yaml"))
-        run(*CONTEXT, "rollout", "status", "deployment/hello-server", "--timeout=180s")
+        for image in images:
+            run("docker", "push", image, env=docker_env)
+        if "hello-services.yaml" in manifests:
+            run(*CONTEXT, "apply", "-f", str(workspace / "hello-services.yaml"))
+        for name, manifest in deployments.items():
+            run(*CONTEXT, "apply", "-f", str(workspace / manifest))
+            run(*CONTEXT, "rollout", "status", f"deployment/{name}", "--timeout=180s")
         temporary_marker = marker.with_suffix(".tmp")
         temporary_marker.write_text(tag + "\n")
         os.replace(temporary_marker, marker)

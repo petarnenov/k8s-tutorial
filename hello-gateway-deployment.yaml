@@ -1,0 +1,34 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hello-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hello-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hello-gateway
+    spec:
+      imagePullSecrets:
+        - name: kind-registry-auth
+      containers:
+        - name: hello-gateway
+          image: localhost:5001/hello-gateway:1.1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HELLO_SERVER_URL
+              value: http://hello-server:8080
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+          resources:
+            limits:
+              memory: 256Mi
+              cpu: 500m
