@@ -8,6 +8,10 @@ gateway="$test_id-gateway"
 scratch="$(mktemp -d)"
 
 cleanup() {
+  if [[ "$?" != 0 ]]; then
+    docker logs "$gateway" 2>&1 || true
+    docker logs "$upstream" 2>&1 || true
+  fi
   docker container rm --force "$gateway" "$upstream" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   if [[ -f "$scratch/headers" ]]; then unlink "$scratch/headers"; fi
@@ -21,10 +25,7 @@ docker run -d --name "$upstream" --network "$network" --network-alias hello-serv
 docker run -d --name "$gateway" --network "$network" -p 127.0.0.1::8080 "$2" >/dev/null
 address="$(docker port "$gateway" 8080/tcp)"
 
-if ! curl -fsS --retry 15 --retry-delay 1 --retry-all-errors "http://$address/health" -o /dev/null; then
-  docker logs "$gateway"
-  exit 1
-fi
+curl -fsS --retry 15 --retry-delay 1 --retry-all-errors "http://$address/health" -o /dev/null
 
 curl -fsS -D "$scratch/headers" -o "$scratch/body" \
   -H 'X-Request-ID: gateway-ci-test' "http://$address/api/hello"
