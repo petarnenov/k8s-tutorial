@@ -18,7 +18,7 @@ spec:
         - name: kind-registry-auth
       containers:
         - name: hello-server
-          image: localhost:5001/hello-server:1.01
+          image: localhost:5001/hello-server:1.1.0
           imagePullPolicy: IfNotPresent
           resources:
             limits:

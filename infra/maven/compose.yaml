@@ -1,3 +1,5 @@
+name: java-artifact-demo
+
 services:
   maven-repository:
     image: dzikoysk/reposilite:3.6.9

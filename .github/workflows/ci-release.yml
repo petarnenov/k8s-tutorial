@@ -24,7 +24,7 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: printf '%s\n' "$PR_TITLE" | python3 .github/scripts/version.py check-title
       - name: Test HTTP response
-        run: docker build --target test .
+        run: docker build --target test apps/hello-server
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -33,20 +33,20 @@ jobs:
         run: |
           export LAB_MAVEN_TOKEN="$(openssl rand -hex 32)"
           echo "::add-mask::$LAB_MAVEN_TOKEN"
-          docker compose -f java-artifact-demo/compose.yaml up -d
+          docker compose -f infra/maven/compose.yaml up -d
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8081/ -o /dev/null
-          mvn -B -s java-artifact-demo/maven-settings.xml -f java-artifact-demo/request-id/pom.xml deploy
-          mvn -B -s java-artifact-demo/maven-settings.xml -Dmaven.repo.local="$RUNNER_TEMP/gateway-maven" -f hello-gateway/pom.xml package
+          mvn -B -s infra/maven/settings.xml -f libraries/request-id/pom.xml deploy
+          mvn -B -s infra/maven/settings.xml -Dmaven.repo.local="$RUNNER_TEMP/gateway-maven" -f apps/hello-gateway/pom.xml package
       - name: Test gateway and upstream together
         run: |
-          docker build -t hello-server:ci .
-          docker build -t hello-gateway:ci hello-gateway
+          docker build -t hello-server:ci apps/hello-server
+          docker build -t hello-gateway:ci apps/hello-gateway
           bash scripts/test-gateway.sh hello-server:ci hello-gateway:ci
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
           name: hello-gateway-jar
-          path: hello-gateway/target/hello-gateway.jar
+          path: apps/hello-gateway/target/hello-gateway.jar
           if-no-files-found: error
 
   release:
@@ -89,7 +89,7 @@ jobs:
         if: steps.version.outputs.number != ''
         with:
           name: hello-gateway-jar
-          path: hello-gateway/target
+          path: apps/hello-gateway/target
       - name: Publish both ARM64 images to GitHub Releases
         if: steps.version.outputs.number != ''
         env:
@@ -102,9 +102,10 @@ jobs:
           fi
           upstream="localhost:5001/hello-server:$VERSION"
           gateway="localhost:5001/hello-gateway:$VERSION"
-          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$upstream" .
-          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$gateway" hello-gateway
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$upstream" apps/hello-server
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$gateway" apps/hello-gateway
           docker save "$upstream" "$gateway" | gzip > hello-images.tar.gz
-          sed "s|image: localhost:5001/hello-server:[^ ]*|image: $upstream|" hello-server-deployment.yaml > deployment.yaml
-          sed "s|image: localhost:5001/hello-gateway:[^ ]*|image: $gateway|" hello-gateway-deployment.yaml > gateway-deployment.yaml
+          sed "s|image: localhost:5001/hello-server:[^ ]*|image: $upstream|" infra/kubernetes/deployments/hello-server.yaml > deployment.yaml
+          sed "s|image: localhost:5001/hello-gateway:[^ ]*|image: $gateway|" infra/kubernetes/deployments/hello-gateway.yaml > gateway-deployment.yaml
+          cp infra/kubernetes/services.yaml hello-services.yaml
           gh release create "$tag" --verify-tag --generate-notes hello-images.tar.gz deployment.yaml gateway-deployment.yaml hello-services.yaml
